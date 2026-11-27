@@ -303,6 +303,21 @@ button,label,.pbtn,.seg button{-webkit-tap-highlight-color:transparent;touch-act
   .col-c{grid-column:auto;grid-template-columns:1fr}
 }
 
+/* Wäsche */
+.wash-days{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.wd{background:var(--seg);border-radius:12px;padding:8px 10px;display:grid;gap:2px;min-width:0}
+.wd.best{background:var(--tile-on);color:var(--on-ink)}
+.wd span{font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--ink2)}
+.wd.best span{color:var(--green)}
+.wd b{font-size:1rem;font-weight:600;font-variant-numeric:tabular-nums}
+.wd em{font-style:normal;font-size:.8rem;color:var(--ink2);font-variant-numeric:tabular-nums}
+.wd.best em{color:var(--on-ink2)}
+.pv-chart{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;align-items:end;height:104px;padding:10px 6px 0;background:var(--seg);border-radius:12px}
+.pv-bar{display:grid;grid-template-rows:1fr auto;justify-items:center;height:100%;gap:3px;min-width:0}
+.pv-bar i{align-self:end;width:70%;max-width:20px;border-radius:5px 5px 2px 2px;background:var(--icon-off);min-height:2px}
+.pv-bar.ok i{background:var(--yellow)}
+.pv-bar.win i{background:var(--green)}
+.pv-bar span{font-size:.66rem;color:var(--ink2);font-variant-numeric:tabular-nums;padding-bottom:5px}
 </style>
 </head>
 <body>
@@ -340,6 +355,16 @@ button,label,.pbtn,.seg button{-webkit-tap-highlight-color:transparent;touch-act
       <div class="wx-src" id="wxSrc">Live-Wetter wird geladen …</div>
       <div class="wx-stats" id="wxStats" hidden></div>
       <div class="wx-hours" id="wxHours" hidden></div>
+    </div>
+  </section>
+
+  <section class="sec" aria-labelledby="h-wash">
+    <div class="sec-h"><h2 id="h-wash">Wäsche</h2><span class="aside">PV 10 kWp · Speicher 11 kWh</span></div>
+    <div class="panel glass">
+      <div class="tile glass on wash-head" id="washHead"><span class="tx"><span class="nm">PV-Prognose wird geladen …</span></span></div>
+      <div class="wash-days" id="washDays"></div>
+      <div class="pv-chart" id="pvChart" role="img" aria-label="Geschätzte PV-Leistung heute je Stunde"></div>
+      <div class="small" id="washNote"></div>
     </div>
   </section>
 
@@ -723,7 +748,7 @@ button,label,.pbtn,.seg button{-webkit-tap-highlight-color:transparent;touch-act
     return "Stand "+hhmm(L.updatedAt)+" Uhr ("+String(L.source||"")+"): jetzt "+deg(L.now&&L.now.temp)+" "+String((L.now&&L.now.text)||"")+"; Höchst "+deg(L.tMax)+", Tiefst "+deg(L.tMin)+"; morgens "+deg(L.morning&&L.morning.temp)+", nachmittags "+deg(L.afternoon&&L.afternoon.temp)+"; Niederschlag "+v(L.precipProb)+" %; Wind "+v(L.windKmh)+" km/h, Böen "+v(L.gustKmh)+"; Sonne "+v(L.sunHours)+" Std."+(L.tomorrow?"; morgen "+deg(L.tomorrow.tMax)+"/"+deg(L.tomorrow.tMin)+" "+String(L.tomorrow.text||""):"");
   }
   var liveDb=false;
-  function onLive(){applyLive();renderTips();renderLive();}
+  function onLive(){applyLive();renderWash();renderTips();renderLive();}
 
   // ---- Live-Wetter direkt von Open-Meteo (ohne Schlüssel) ----
   var liveDb=true;
@@ -732,9 +757,9 @@ button,label,.pbtn,.seg button{-webkit-tap-highlight-color:transparent;touch-act
   function compass(d){return ["N","NO","O","SO","S","SW","W","NW"][Math.round(Number(d)/45)%8];}
   var WX_URL="https://api.open-meteo.com/v1/forecast?latitude=50.962&longitude=11.283"+
     "&current=temperature_2m,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m,is_day"+
-    "&hourly=temperature_2m,weather_code,precipitation_probability"+
+    "&hourly=temperature_2m,weather_code,precipitation_probability,shortwave_radiation"+
     "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunshine_duration,sunset"+
-    "&timezone=Europe%2FBerlin&forecast_days=2";
+    "&timezone=Europe%2FBerlin&forecast_days=3";
   function toDoc(j){
     var today=j.daily.time[0], H=j.hourly;
     function at(h){var i=H.time.indexOf(today+"T"+String(h).padStart(2,"0")+":00");return i<0?null:{temp:H.temperature_2m[i],cond:wmoCond(H.weather_code[i]),text:WMO[H.weather_code[i]]||""};}
@@ -758,7 +783,9 @@ button,label,.pbtn,.seg button{-webkit-tap-highlight-color:transparent;touch-act
     try{
       var r=await fetch(WX_URL,{cache:"no-store"});
       if(!r.ok)throw new Error("HTTP "+r.status);
-      liveDoc=toDoc(await r.json());
+      var j=await r.json();
+      omRaw=j;store.set("fm-om",j);
+      liveDoc=toDoc(j);
       store.set("fm-live",liveDoc);
     }catch(e){
       var c=store.get("fm-live",null);
@@ -767,7 +794,81 @@ button,label,.pbtn,.seg button{-webkit-tap-highlight-color:transparent;touch-act
     }
     onLive();
   }
+  // ---- Waschempfehlung aus der PV-Prognose ----
+  // Schätzung: Leistung = 10 kWp × Einstrahlung/1000 × 0,8. Ein Fenster zählt, wenn in beiden Stunden
+  // mindestens 1,1 kW anliegen (ca. 0,6 kW Grundlast mit zwei Homeoffice-Plätzen plus die Waschmaschine).
+  var KWP=10, PR=0.8, MIN_KW=1.1;
+  var WASH_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="3" width="16" height="18" rx="3"/><circle cx="12" cy="13" r="4.5"/><path d="M7.5 6.5h2"/></svg>';
+  ICON.wash=WASH_SVG;
+  var omRaw=store.get("fm-om",null), washSummary="", washColor="green";
+  function pvByDay(j){
+    var H=j.hourly, out={};
+    H.time.forEach(function(t,i){var d=t.slice(0,10),h=Number(t.slice(11,13));(out[d]=out[d]||{})[h]=KWP*Math.max(0,Number(H.shortwave_radiation[i])||0)/1000*PR;});
+    return out;
+  }
+  // Open-Meteo liefert die Einstrahlung als Mittel der vorangehenden Stunde: Stunde h..h+1 steht bei h+1.
+  function kwAt(day,h){return day[h+1]||0;}
+  function bestWindow(day,fromH){
+    var best=null;
+    for(var s=Math.max(8,fromH);s<=14;s++){
+      var a=kwAt(day,s), b=kwAt(day,s+1);
+      if(a<MIN_KW||b<MIN_KW)continue;
+      if(!best||a+b>best.kwh)best={s:s,kwh:a+b};
+    }
+    return best;
+  }
+  function fmtKwh(v){return String(Math.round(v*10)/10).replace(".",",")+" kWh";}
+  function renderWash(){
+    var head=document.getElementById("washHead"), days=document.getElementById("washDays"), ch=document.getElementById("pvChart"), note=document.getElementById("washNote");
+    var now=new Date(), todayIso=iso(now), tomIso=iso(new Date(now.getFullYear(),now.getMonth(),now.getDate()+1));
+    var j=omRaw;
+    if(!j||!j.hourly||!j.hourly.shortwave_radiation||!j.daily||j.daily.time.indexOf(todayIso)<0){
+      washSummary="";
+      head.innerHTML='<span class="ic gray" aria-hidden="true">'+WASH_SVG+'</span><span class="tx"><span class="nm">Keine PV-Prognose für heute</span><span class="st">Sie erscheint, sobald das Wetter geladen ist.</span></span>';
+      days.innerHTML="";ch.innerHTML="";note.textContent="";return;
+    }
+    var pv=pvByDay(j), list=[];
+    j.daily.time.forEach(function(d){
+      if(d<todayIso)return;
+      var day=pv[d]||{}, tot=0;
+      Object.keys(day).forEach(function(h){tot+=day[h];});
+      var from=d===todayIso?now.getHours()+(now.getMinutes()>15?1:0):0;
+      list.push({d:d,tot:tot,w:bestWindow(day,from)});
+    });
+    list=list.slice(0,3);
+    var pick=null;list.forEach(function(x){if(!pick&&x.w)pick=x;});
+    function dn(d){if(d===todayIso)return "Heute";if(d===tomIso)return "Morgen";return DAYS[new Date(d+"T12:00:00").getDay()];}
+    function win(w){return w.s+"–"+(w.s+2)+" Uhr";}
+    var title, sub, color;
+    if(pick&&pick.d===todayIso){
+      title="Heute "+win(pick.w)+" waschen";
+      sub="Ca. "+fmtKwh(pick.w.kwh)+" Sonnenstrom im Fenster, die Maschine braucht etwa 1 kWh.";
+      color="green";washSummary="Heute "+win(pick.w);
+    }else if(pick){
+      title=dn(pick.d)+" "+win(pick.w)+" waschen";
+      sub="Heute reicht die Sonne nicht für die Maschine. "+dn(pick.d)+" ca. "+fmtKwh(pick.w.kwh)+" Sonnenstrom im Fenster.";
+      color="yellow";washSummary=dn(pick.d)+" "+win(pick.w);
+    }else{
+      title="Kein Sonnenstrom-Fenster in Sicht";
+      sub="Bei Bedarf per Startzeitvorwahl nachts waschen, meist ist Strom zwischen 1 und 5 Uhr am günstigsten. Die Abendspitze 17–20 Uhr meiden.";
+      color="indigo";washSummary="Nachts per Startzeit";
+    }
+    washColor=color;
+    head.innerHTML='<span class="ic '+color+'" aria-hidden="true">'+WASH_SVG+'</span><span class="tx"><span class="nm">'+esc(title)+'</span><span class="st">'+esc(sub)+'</span></span>';
+    days.innerHTML=list.map(function(x){return '<div class="wd'+(pick&&x===pick?' best':'')+'"><span>'+esc(dn(x.d))+'</span><b>'+esc(fmtKwh(x.tot))+'</b><em>'+esc(x.w?win(x.w):"kein Fenster")+'</em></div>';}).join("");
+    var td=pv[todayIso]||{}, hs=[];
+    for(var h=7;h<=16;h++)hs.push({h:h,v:kwAt(td,h)});
+    var mx=Math.max(3,Math.max.apply(null,hs.map(function(x){return x.v;})));
+    var pw=(pick&&pick.d===todayIso)?pick.w.s:-9;
+    ch.innerHTML=hs.map(function(x){
+      var cls=(x.h===pw||x.h===pw+1)?" win":(x.v>=MIN_KW?" ok":"");
+      return '<div class="pv-bar'+cls+'" title="'+x.h+'–'+(x.h+1)+' Uhr: ca. '+String(Math.round(x.v*10)/10).replace(".",",")+' kW"><i style="height:'+Math.round(x.v/mx*100)+'%"></i><span>'+x.h+'</span></div>';
+    }).join("");
+    note.textContent="Geschätzter Sonnenstrom je Tag und heute je Stunde, aus der Einstrahlungsprognose von Open-Meteo. Gelb: genug für die Maschine, grün: empfohlenes Fenster. Echte Strompreise stehen im Morgen-Briefing.";
+  }
+
   liveDoc=store.get("fm-live",null);
+  renderWash();
   loadWeather();
   setInterval(loadWeather,15*60*1000);
   document.addEventListener("visibilitychange",function(){if(!document.hidden){var L=liveToday();if(!L||(Date.now()-new Date(L.updatedAt))>10*60*1000)loadWeather();}});
@@ -791,6 +892,7 @@ button,label,.pbtn,.seg button{-webkit-tap-highlight-color:transparent;touch-act
     if(noteList.length) c.push(cap("orange","star","Heute dran",noteList.map(function(x){return x.t;}).join(", ")));
     c.push(cap("green","check","Raus aus dem Haus",doneCount+" von "+CHECK.length+" erledigt"));
     c.push(cap("orange","fork","Abendessen",PLAN[today].at));
+    if(washSummary)c.push(cap(washColor,"wash","Wäsche",washSummary));
     if(mull) c.push(cap("gray","trash","Müll",mullDays===0?"Heute":mullDays===1?"Morgen":"in "+mullDays+" Tagen"));
     c.push(cap("indigo","clock","Woche",countdownText));
     el.innerHTML=c.join("");
